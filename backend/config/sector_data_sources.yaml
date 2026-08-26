@@ -1,0 +1,33 @@
+# Map sectors to industry-specific data sources
+mappings:
+  新能源汽车:
+    - source: car_market_total_cpca
+      label: 乘联会汽车销量
+      type: industry_data
+  有色金属:
+    - source: futures_news_shmet
+      label: 上海金属网快讯
+      type: industry_data
+    - source: macro_china_commodity_price_index
+      label: 大宗商品价格
+      type: industry_data
+  能源化工:
+    - source: macro_china_commodity_price_index
+      label: 大宗商品价格
+      type: industry_data
+  航运港口:
+    - source: macro_china_bdti_index
+      label: 原油运输指数
+      type: industry_data
+  半导体:
+    - source: us_tech_linkage
+      label: 美股科技联动
+      type: global
+  人工智能:
+    - source: us_tech_linkage
+      label: 美股科技联动
+      type: global
+  出口链:
+    - source: macro_china_hgjck
+      label: 海关进出口
+      type: macro

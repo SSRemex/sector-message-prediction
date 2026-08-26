@@ -1,0 +1,55 @@
+# Scoring dimension weights (sum ≈ 1.0)
+weights:
+  news: 0.28
+  event: 0.12
+  flow: 0.12
+  momentum: 0.12
+  volume: 0.08
+  sentiment: 0.08
+  market: 0.05
+  agent: 0.15
+
+# Blend: final_prob = formula_weight * sigmoid_formula + agent_weight * agent_prob
+blend:
+  formula: 0.45
+  agent: 0.55
+
+# Source reliability weights
+reliability:
+  stock_info_global_cls: 0.95
+  stock_info_global_em: 0.90
+  stock_info_global_ths: 0.80
+  stock_info_global_sina: 0.80
+  js_news: 0.85
+  stock_info_global_futu: 0.75
+  stock_news_main_cx: 0.95
+  stock_news_em: 0.88
+  news_cctv: 0.90
+  stock_notice_report: 0.95
+  stock_individual_notice_report: 0.95
+  stock_yjyg_em: 0.95
+  stock_yjkb_em: 0.95
+  stock_research_report_em: 0.90
+  stock_restricted_release_summary_em: 0.85
+  stock_jgdy_tj_em: 0.80
+  stock_hot_tweet_xq: 0.50
+  stock_hot_follow_xq: 0.45
+  stock_js_weibo_report: 0.40
+  stock_hot_search_baidu: 0.45
+  index_news_sentiment_scope: 0.75
+  stock_sector_fund_flow_rank: 0.90
+  stock_hsgt_board_rank_em: 0.90
+  stock_lhb_jgmmtj_em: 0.85
+  default: 0.70
+
+# Tier multipliers
+tier_weight:
+  P0: 1.0
+  P1: 0.7
+  P2: 0.4
+
+# Impact level multipliers
+impact_weight:
+  high: 1.0
+  medium: 0.6
+  low: 0.3
