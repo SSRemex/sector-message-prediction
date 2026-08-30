@@ -124,7 +124,8 @@ export default function PredictPage() {
               返回板块
             </Link>
           </div>
-          <h1 className="mt-1 text-2xl font-semibold text-ink">
+          <div className="font-data text-[10px] tracking-[0.2em] text-accent">PREDICTION · SIGNAL</div>
+          <h1 className="mt-1 text-2xl font-semibold tracking-wide text-ink">
             {result?.sector_name || code} · 明日涨跌预测
           </h1>
           <p className="mt-1 flex items-center gap-2 text-sm text-muted">
@@ -176,18 +177,18 @@ export default function PredictPage() {
               <div className={cn("text-sm font-medium", isUp ? "text-rise" : "text-fall")}>
                 结论 · {isUp ? "看涨" : "看跌"} · 置信度 {result.confidence}
                 {result.data_quality === "weak" && (
-                  <span className="ml-2 text-amber-700">（相关消息偏少）</span>
+                  <span className="ml-2 text-amber-400">（相关消息偏少）</span>
                 )}
               </div>
-              <div className={cn("mt-1 text-4xl font-bold tabular-nums", isUp ? "text-rise" : "text-fall")}>
+              <div className={cn("font-data mt-1 text-5xl font-bold tracking-tight", isUp ? "text-rise" : "text-fall")}>
                 {(result.probability_up * 100).toFixed(1)}%
-                <span className="ml-2 text-base font-normal text-muted">看涨概率</span>
+                <span className="ml-2 text-base font-normal tracking-normal text-muted">看涨概率</span>
               </div>
               {headline && <p className="mt-2 max-w-3xl text-base text-ink">{headline}</p>}
-              <p className="mt-2 text-xs text-muted">
-                公式概率 {(result.probability_formula != null ? result.probability_formula * 100 : result.probability_up * 100).toFixed(1)}%
+              <p className="font-data mt-2 text-xs text-muted">
+                公式 {(result.probability_formula != null ? result.probability_formula * 100 : result.probability_up * 100).toFixed(1)}%
                 {result.probability_agent != null &&
-                  ` · Agent ${(result.probability_agent * 100).toFixed(1)}% · 已融合`}
+                  ` · Agent ${(result.probability_agent * 100).toFixed(1)}% · BLEND`}
               </p>
             </div>
             <div className="w-44 shrink-0">
@@ -257,7 +258,7 @@ export default function PredictPage() {
             </ul>
           </div>
           <div className="card p-4">
-            <h3 className="flex items-center gap-1.5 text-sm font-medium text-amber-700">
+            <h3 className="flex items-center gap-1.5 text-sm font-medium text-amber-400">
               <AlertTriangle size={14} /> 风险
             </h3>
             <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-muted">
@@ -288,13 +289,13 @@ export default function PredictPage() {
           <h2 className="mb-3 text-sm font-medium text-ink">维度明细</h2>
           <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
             {Object.entries(result.breakdown).map(([k, v]) => (
-              <div key={k} className="rounded-xl bg-black/[0.02] p-3 text-sm">
-                <div className="flex justify-between text-xs text-muted">
+              <div key={k} className="rounded-xl border border-line bg-white/[0.03] p-3 text-sm">
+                <div className="flex justify-between font-data text-xs text-muted">
                   <span>{k}</span>
                   <span>w={(v.weight ?? 0).toFixed(2)}</span>
                 </div>
                 <div
-                  className={`mt-1 text-lg font-semibold tabular-nums ${
+                  className={`font-data mt-1 text-lg font-semibold ${
                     (v.score ?? 0) >= 0 ? "text-rise" : "text-fall"
                   }`}
                 >
@@ -307,26 +308,26 @@ export default function PredictPage() {
         </section>
       )}
 
-      {/* Collapsible raw stream */}
+      {/* Collapsible raw stream — terminal panel */}
       <section className="card overflow-hidden">
         <button
           onClick={() => setShowStream((v) => !v)}
-          className="flex w-full items-center justify-between px-4 py-3 text-sm text-ink hover:bg-black/[0.02]"
+          className="flex w-full items-center justify-between px-4 py-3 text-sm text-ink hover:bg-white/[0.03]"
         >
-          <span>Agent 原始输出流</span>
+          <span className="font-data text-xs tracking-wider text-muted">AGENT · RAW STREAM</span>
           {showStream ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
         </button>
         {showStream && (
           <div
             ref={streamRef}
-            className="scrollbar-thin max-h-64 overflow-y-auto border-t border-line bg-black/[0.02] p-3 font-mono text-xs leading-relaxed text-ink whitespace-pre-wrap"
+            className="terminal-panel scrollbar-thin max-h-64 overflow-y-auto border-t border-line p-3 text-xs leading-relaxed whitespace-pre-wrap"
           >
-            {tokens || "暂无输出"}
+            {tokens || "> awaiting tokens…"}
           </div>
         )}
       </section>
 
-      <div className="fixed bottom-0 left-0 right-0 border-t border-amber-200 bg-amber-50 px-4 py-2.5 text-center text-xs text-amber-900">
+      <div className="fixed bottom-0 left-0 right-0 border-t border-amber-500/30 bg-[#1a1408]/95 px-4 py-2.5 text-center text-xs text-amber-200 backdrop-blur">
         {result?.disclaimer ||
           "本系统基于公开数据和 AI 分析生成预测，不代表真实市场走势。股市有风险，投资需谨慎。"}
       </div>

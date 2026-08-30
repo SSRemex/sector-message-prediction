@@ -3,21 +3,34 @@ from __future__ import annotations
 
 import logging
 import threading
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeout
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, Callable, TypeVar
 
 import akshare as ak
 import pandas as pd
 from sqlalchemy.orm import Session
 
 from models import ConstituentCache, SectorCache, SectorHistory
-from services.network import no_proxy_env
+from services.network import run_market_fetch
 from services.seed_sectors import SEED_SECTORS
 
 logger = logging.getLogger(__name__)
 
 _refresh_lock = threading.Lock()
 _refreshing = False
+_T = TypeVar("_T")
+_AK_TIMEOUT_SEC = 8.0
+
+
+def _run_with_timeout(fn: Callable[[], _T], timeout: float = _AK_TIMEOUT_SEC) -> _T:
+    """Run blocking AkShare call with timeout so detail pages don't hang."""
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        fut = pool.submit(fn)
+        try:
+            return fut.result(timeout=timeout)
+        except FuturesTimeout as e:
+            raise TimeoutError(f"AkShare timed out after {timeout}s") from e
 
 
 def _safe_float(v: Any) -> float | None:
@@ -88,52 +101,57 @@ def fetch_and_cache_sectors(db: Session) -> list[dict]:
     """Fetch concept + industry boards and upsert into cache."""
     results: list[dict] = []
 
-    with no_proxy_env():
-        try:
-            concept_df = ak.stock_board_concept_name_em()
-            for _, row in concept_df.iterrows():
-                code = str(row.get("板块代码") or row.get("代码") or "")
-                name = str(row.get("板块名称") or row.get("名称") or "")
-                if not code or not name:
-                    continue
-                item = _upsert_sector(
-                    db,
-                    code=code,
-                    name=name,
-                    board_type="concept",
-                    change_pct=_safe_float(row.get("涨跌幅")),
-                    price=_safe_float(row.get("最新价")),
-                    amount=_safe_float(row.get("总市值") or row.get("成交额")),
-                    turnover=_safe_float(row.get("换手率")),
-                    leading_stock=str(row.get("领涨股票") or "") or None,
-                    data_source="live",
-                )
-                results.append(item)
-        except Exception as e:
-            logger.warning("Failed to fetch concept boards: %s", e)
+    def _pull_concept():
+        return ak.stock_board_concept_name_em()
 
-        try:
-            industry_df = ak.stock_board_industry_name_em()
-            for _, row in industry_df.iterrows():
-                code = str(row.get("板块代码") or row.get("代码") or "")
-                name = str(row.get("板块名称") or row.get("名称") or "")
-                if not code or not name:
-                    continue
-                item = _upsert_sector(
-                    db,
-                    code=code,
-                    name=name,
-                    board_type="industry",
-                    change_pct=_safe_float(row.get("涨跌幅")),
-                    price=_safe_float(row.get("最新价")),
-                    amount=_safe_float(row.get("总市值") or row.get("成交额")),
-                    turnover=_safe_float(row.get("换手率")),
-                    leading_stock=str(row.get("领涨股票") or "") or None,
-                    data_source="live",
-                )
-                results.append(item)
-        except Exception as e:
-            logger.warning("Failed to fetch industry boards: %s", e)
+    def _pull_industry():
+        return ak.stock_board_industry_name_em()
+
+    try:
+        concept_df = run_market_fetch(_pull_concept)
+        for _, row in concept_df.iterrows():
+            code = str(row.get("板块代码") or row.get("代码") or "")
+            name = str(row.get("板块名称") or row.get("名称") or "")
+            if not code or not name:
+                continue
+            item = _upsert_sector(
+                db,
+                code=code,
+                name=name,
+                board_type="concept",
+                change_pct=_safe_float(row.get("涨跌幅")),
+                price=_safe_float(row.get("最新价")),
+                amount=_safe_float(row.get("总市值") or row.get("成交额")),
+                turnover=_safe_float(row.get("换手率")),
+                leading_stock=str(row.get("领涨股票") or "") or None,
+                data_source="live",
+            )
+            results.append(item)
+    except Exception as e:
+        logger.warning("Failed to fetch concept boards: %s", e)
+
+    try:
+        industry_df = run_market_fetch(_pull_industry)
+        for _, row in industry_df.iterrows():
+            code = str(row.get("板块代码") or row.get("代码") or "")
+            name = str(row.get("板块名称") or row.get("名称") or "")
+            if not code or not name:
+                continue
+            item = _upsert_sector(
+                db,
+                code=code,
+                name=name,
+                board_type="industry",
+                change_pct=_safe_float(row.get("涨跌幅")),
+                price=_safe_float(row.get("最新价")),
+                amount=_safe_float(row.get("总市值") or row.get("成交额")),
+                turnover=_safe_float(row.get("换手率")),
+                leading_stock=str(row.get("领涨股票") or "") or None,
+                data_source="live",
+            )
+            results.append(item)
+    except Exception as e:
+        logger.warning("Failed to fetch industry boards: %s", e)
 
     if not results:
         results = _seed_sectors(db)
@@ -224,9 +242,7 @@ def _upsert_sector(
 
 
 def _sector_dict(row: SectorCache) -> dict:
-    src = getattr(row, "data_source", None) or (
-        "seed" if row.code in _seed_codes() else "live"
-    )
+    src = getattr(row, "data_source", None) or "live"
     return {
         "code": row.code,
         "name": row.name,
@@ -295,7 +311,8 @@ def get_sector_history(
 
     cached = _cached_history(db, code, days)
     if cached and not refresh and len(cached) >= min(days, 20):
-        synthetic = any(getattr(h, "is_synthetic", False) for h in cached) or code in _seed_codes()
+        # Only synthetic if ALL cached bars are synthetic (avoid false demo badge)
+        synthetic = bool(cached) and all(getattr(h, "is_synthetic", False) for h in cached)
         return {
             "items": [_hist_to_dict(h) for h in reversed(cached)],
             "data_source": "seed" if synthetic else "cache",
@@ -305,15 +322,16 @@ def get_sector_history(
     board_type = sector["board_type"]
     name = sector["name"]
     try:
-        with no_proxy_env():
+        def _fetch():
             if board_type == "concept":
-                df = ak.stock_board_concept_hist_em(
+                return ak.stock_board_concept_hist_em(
                     symbol=name, period="日k", start_date="20200101", end_date="20500101", adjust=""
                 )
-            else:
-                df = ak.stock_board_industry_hist_em(
-                    symbol=name, period="日k", start_date="20200101", end_date="20500101", adjust=""
-                )
+            return ak.stock_board_industry_hist_em(
+                symbol=name, period="日k", start_date="20200101", end_date="20500101", adjust=""
+            )
+
+        df = _run_with_timeout(lambda: run_market_fetch(_fetch), timeout=20)
     except Exception as e:
         logger.warning("Failed to fetch history for %s: %s", code, e)
         if not cached:
@@ -398,15 +416,17 @@ def get_constituents(
     refresh: bool = False,
 ) -> dict:
     row = db.query(ConstituentCache).filter(ConstituentCache.sector_code == code).first()
-    if row and not refresh and row.updated_at and row.updated_at > datetime.utcnow() - timedelta(minutes=15):
+    # Prefer any cache for fast page paint; only hit network when refresh or empty
+    if row and row.payload and not refresh:
         return {"items": (row.payload or [])[:top_n], "data_source": "cache"}
 
     try:
-        with no_proxy_env():
+        def _fetch():
             if board_type == "concept":
-                df = ak.stock_board_concept_cons_em(symbol=name)
-            else:
-                df = ak.stock_board_industry_cons_em(symbol=name)
+                return ak.stock_board_concept_cons_em(symbol=name)
+            return ak.stock_board_industry_cons_em(symbol=name)
+
+        df = _run_with_timeout(lambda: run_market_fetch(_fetch), timeout=12)
     except Exception as e:
         logger.warning("Failed to fetch constituents for %s: %s", code, e)
         return {"items": (row.payload or [])[:top_n] if row else [], "data_source": "cache"}
@@ -434,8 +454,10 @@ def get_constituents(
 def get_market_overview() -> dict:
     """Fetch major indices snapshot."""
     try:
-        with no_proxy_env():
-            df = ak.stock_zh_index_spot_em()
+        def _fetch():
+            return ak.stock_zh_index_spot_em()
+
+        df = run_market_fetch(_fetch)
         indices = {}
         targets = {"上证指数", "深证成指", "创业板指", "科创50"}
         for _, row in df.iterrows():

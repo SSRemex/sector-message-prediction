@@ -13,7 +13,13 @@ from models import Message, Prediction, RiskAck
 from models.database import get_db
 from services import sector_data
 from services.news_collector.registry import list_health, run_collectors, set_collector_enabled
-from services.prediction_agent import get_llm_settings, run_prediction_stream, save_llm_settings
+from services.prediction_agent import (
+    get_llm_settings,
+    run_prediction_stream,
+    save_llm_settings,
+    test_llm_connection,
+    LLM_PRESETS,
+)
 from services.rematch import rematch_all_messages
 from services.scoring_engine import compute_scores
 
@@ -21,10 +27,13 @@ router = APIRouter()
 
 
 class SettingsIn(BaseModel):
+    api_protocol: Optional[str] = None  # openai | anthropic
+    provider_id: Optional[str] = None
     api_base_url: Optional[str] = None
     api_key: Optional[str] = None
     model_name: Optional[str] = None
     temperature: Optional[float] = Field(default=None, ge=0, le=2)
+
 
 
 class CollectorToggle(BaseModel):
@@ -71,11 +80,9 @@ def sector_detail(code: str, db: Session = Depends(get_db)):
     s = sector_data.get_sector(db, code)
     if not s:
         raise HTTPException(404, "板块不存在，请先刷新板块列表")
-    matched = 0  # placeholder kept for clarity
-    # sqlite JSON contains is unreliable — compute lightly
-    recent = db.query(Message).order_by(Message.published_at.desc()).limit(300).all()
+    # Light matched count — avoid scanning huge payloads on first paint
+    recent = db.query(Message).order_by(Message.published_at.desc()).limit(120).all()
     matched_count = sum(1 for m in recent if code in (m.sector_codes or []))
-    _ = matched
     health = list_health(db)
     ok = sum(1 for h in health if h.get("status") == "ok")
     bad = sum(1 for h in health if h.get("status") in ("degraded", "error"))
@@ -238,6 +245,7 @@ def settings_get(db: Session = Depends(get_db)):
     s["api_key_masked"] = (key[:4] + "****" + key[-4:]) if len(key) > 8 else ("****" if key else "")
     s["has_api_key"] = bool(key)
     s.pop("api_key", None)
+    s["presets"] = LLM_PRESETS
     return s
 
 
@@ -248,11 +256,18 @@ def settings_put(body: SettingsIn, db: Session = Depends(get_db)):
     key = saved.get("api_key") or ""
     return {
         "ok": True,
+        "api_protocol": saved.get("api_protocol"),
+        "provider_id": saved.get("provider_id"),
         "api_base_url": saved.get("api_base_url"),
         "model_name": saved.get("model_name"),
         "temperature": saved.get("temperature"),
         "has_api_key": bool(key),
     }
+
+
+@router.post("/settings/llm/test")
+def settings_test(db: Session = Depends(get_db)):
+    return test_llm_connection(db)
 
 
 @router.get("/sectors/{code}/score")

@@ -54,7 +54,7 @@ export function NewsTimeline({
               "rounded-full px-2.5 py-1 text-xs transition",
               tab === t.key
                 ? "bg-accent text-white"
-                : "bg-black/[0.04] text-muted hover:bg-black/[0.07]"
+                : "bg-white/[0.04] text-muted hover:bg-white/[0.08]"
             )}
           >
             {t.label}
@@ -72,10 +72,10 @@ export function NewsTimeline({
           const sentiment = s > 0.15 ? "利好" : s < -0.15 ? "利空" : "中性";
           const color =
             s > 0.15
-              ? "border-rise/30 bg-rise/5 text-rise"
+              ? "border-rise/30 bg-rise/10 text-rise"
               : s < -0.15
-                ? "border-fall/30 bg-fall/5 text-fall"
-                : "border-line bg-black/[0.02] text-muted";
+                ? "border-fall/30 bg-fall/10 text-fall"
+                : "border-line bg-white/[0.03] text-muted";
           const time = m.published_at
             ? formatDistanceToNow(new Date(m.published_at), { addSuffix: true, locale: zhCN })
             : "";
@@ -83,13 +83,15 @@ export function NewsTimeline({
           return (
             <article
               key={m.id}
-              className="rounded-xl border border-line bg-surface p-3 transition hover:border-accent/30"
+              className="rounded-xl border border-line bg-surface/80 p-3 transition hover:border-accent/40"
             >
               <div className="mb-1.5 flex flex-wrap items-center gap-2 text-[11px] text-muted">
                 <span className={cn("rounded-md border px-1.5 py-0.5", color)}>{sentiment}</span>
-                <span className="rounded-md bg-black/[0.04] px-1.5 py-0.5">{m.message_type}</span>
+                <span className="rounded-md bg-white/[0.05] px-1.5 py-0.5 font-data">{m.message_type}</span>
                 {!matched && (
-                  <span className="rounded-md bg-amber-50 px-1.5 py-0.5 text-amber-700">背景</span>
+                  <span className="rounded-md border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-amber-400">
+                    背景
+                  </span>
                 )}
                 <span>{m.source}</span>
                 <span className="ml-auto">{time}</span>

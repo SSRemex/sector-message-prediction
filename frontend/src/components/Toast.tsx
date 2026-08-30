@@ -25,8 +25,8 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
             key={t.id}
             className={`rounded-xl border px-3 py-2 text-sm shadow-lg ${
               t.type === "err"
-                ? "border-rise/30 bg-white text-rise"
-                : "border-line bg-white text-ink"
+                ? "border-rise/30 bg-surface text-rise"
+                : "border-line bg-surface text-ink"
             }`}
           >
             {t.message}

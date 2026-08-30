@@ -1,4 +1,4 @@
-"""Prediction agent with OpenAI-compatible API and SSE streaming."""
+"""Prediction agent with OpenAI / Anthropic compatible APIs and SSE streaming."""
 from __future__ import annotations
 
 import json
@@ -7,6 +7,7 @@ import re
 from datetime import datetime, timedelta
 from typing import Any, Generator
 
+import httpx
 from openai import OpenAI
 from sqlalchemy.orm import Session
 
@@ -17,13 +18,94 @@ from services.scoring_engine import compute_scores
 
 logger = logging.getLogger(__name__)
 
+# Provider presets: pick one → only Key + Model required
+LLM_PRESETS = [
+    {
+        "id": "siliconflow",
+        "label": "硅基流动",
+        "protocol": "openai",
+        "api_base_url": "https://api.siliconflow.cn/v1",
+        "model_name": "deepseek-ai/DeepSeek-V3",
+    },
+    {
+        "id": "deepseek",
+        "label": "DeepSeek",
+        "protocol": "openai",
+        "api_base_url": "https://api.deepseek.com/v1",
+        "model_name": "deepseek-chat",
+    },
+    {
+        "id": "openai",
+        "label": "OpenAI",
+        "protocol": "openai",
+        "api_base_url": "https://api.openai.com/v1",
+        "model_name": "gpt-4o-mini",
+    },
+    {
+        "id": "anthropic",
+        "label": "Anthropic Claude",
+        "protocol": "anthropic",
+        "api_base_url": "https://api.anthropic.com",
+        "model_name": "claude-sonnet-4-20250514",
+    },
+    {
+        "id": "custom_openai",
+        "label": "自定义 · OpenAI 协议",
+        "protocol": "openai",
+        "api_base_url": "",
+        "model_name": "",
+    },
+    {
+        "id": "custom_anthropic",
+        "label": "自定义 · Anthropic 协议",
+        "protocol": "anthropic",
+        "api_base_url": "",
+        "model_name": "",
+    },
+]
+
+_PRESET_BY_ID = {p["id"]: p for p in LLM_PRESETS}
+
+
+def normalize_api_base(url: str | None, protocol: str = "openai") -> str:
+    """Normalize base URL for openai (/v1) or anthropic (host, no forced /v1)."""
+    raw = (url or "").strip().rstrip("/")
+    protocol = (protocol or "openai").lower()
+    if not raw:
+        return (
+            "https://api.anthropic.com"
+            if protocol == "anthropic"
+            else "https://api.siliconflow.cn/v1"
+        )
+    if raw.startswith("api."):
+        raw = "https://" + raw
+    if protocol == "anthropic":
+        if raw.endswith("/v1/messages"):
+            raw = raw[: -len("/v1/messages")]
+        return raw.rstrip("/")
+    if not raw.endswith("/v1"):
+        if "/v1/" in raw:
+            raw = raw.split("/v1/")[0] + "/v1"
+        else:
+            raw = raw + "/v1"
+    return raw
+
 
 def get_llm_settings(db: Session) -> dict[str, Any]:
-    keys = ["api_base_url", "api_key", "model_name", "temperature"]
-    out = {
-        "api_base_url": "https://api.deepseek.com/v1",
+    keys = [
+        "api_protocol",
+        "provider_id",
+        "api_base_url",
+        "api_key",
+        "model_name",
+        "temperature",
+    ]
+    out: dict[str, Any] = {
+        "api_protocol": "openai",
+        "provider_id": "siliconflow",
+        "api_base_url": "https://api.siliconflow.cn/v1",
         "api_key": "",
-        "model_name": "deepseek-chat",
+        "model_name": "deepseek-ai/DeepSeek-V3",
         "temperature": 0.3,
     }
     for row in db.query(Setting).filter(Setting.key.in_(keys)).all():
@@ -34,14 +116,56 @@ def get_llm_settings(db: Session) -> dict[str, Any]:
                 out[row.key] = 0.3
         else:
             out[row.key] = row.value or out.get(row.key, "")
+
+    protocol = str(out.get("api_protocol") or "openai").lower()
+    if protocol not in ("openai", "anthropic"):
+        protocol = "openai"
+    out["api_protocol"] = protocol
+
+    provider_id = str(out.get("provider_id") or "")
+    preset = _PRESET_BY_ID.get(provider_id)
+    # Known providers: protocol + base come from preset; user mainly edits key/model
+    if preset and not str(provider_id).startswith("custom_"):
+        out["api_protocol"] = preset.get("protocol") or protocol
+        if preset.get("api_base_url"):
+            out["api_base_url"] = preset["api_base_url"]
+        protocol = out["api_protocol"]
+    elif not (out.get("api_base_url") or "").strip() and preset and preset.get("api_base_url"):
+        out["api_base_url"] = preset["api_base_url"]
+    out["api_base_url"] = normalize_api_base(out.get("api_base_url"), protocol)
     return out
 
 
 def save_llm_settings(db: Session, payload: dict) -> dict:
-    allowed = {"api_base_url", "api_key", "model_name", "temperature"}
+    allowed = {
+        "api_protocol",
+        "provider_id",
+        "api_base_url",
+        "api_key",
+        "model_name",
+        "temperature",
+    }
+    provider_id = payload.get("provider_id")
+    if provider_id and provider_id in _PRESET_BY_ID:
+        preset = _PRESET_BY_ID[provider_id]
+        payload.setdefault("api_protocol", preset["protocol"])
+        if not (payload.get("api_base_url") or "").strip() and preset.get("api_base_url"):
+            payload["api_base_url"] = preset["api_base_url"]
+        if not (payload.get("model_name") or "").strip() and preset.get("model_name"):
+            payload["model_name"] = preset["model_name"]
+
     for k, v in payload.items():
         if k not in allowed:
             continue
+        if k == "api_protocol":
+            v = "anthropic" if str(v).lower() == "anthropic" else "openai"
+        if k == "api_base_url":
+            protocol = str(
+                payload.get("api_protocol")
+                or get_llm_settings(db).get("api_protocol")
+                or "openai"
+            )
+            v = normalize_api_base(str(v) if v is not None else "", protocol)
         row = db.query(Setting).filter(Setting.key == k).first()
         val = str(v) if v is not None else ""
         if row:
@@ -50,6 +174,157 @@ def save_llm_settings(db: Session, payload: dict) -> dict:
             db.add(Setting(key=k, value=val))
     db.commit()
     return get_llm_settings(db)
+
+
+def _stream_openai(
+    settings: dict[str, Any],
+    system: str,
+    user: str,
+    *,
+    max_tokens: int | None = None,
+) -> Generator[str, None, None]:
+    client = OpenAI(
+        api_key=settings["api_key"],
+        base_url=normalize_api_base(settings.get("api_base_url"), "openai"),
+        timeout=90.0,
+    )
+    kwargs: dict[str, Any] = {
+        "model": (settings.get("model_name") or "").strip(),
+        "temperature": float(settings.get("temperature") or 0.3),
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ],
+        "stream": True,
+    }
+    if max_tokens is not None:
+        kwargs["max_tokens"] = max_tokens
+    stream = client.chat.completions.create(**kwargs)
+    for chunk in stream:
+        delta = chunk.choices[0].delta.content or ""
+        if delta:
+            yield delta
+
+
+def _anthropic_messages_url(base: str) -> str:
+    b = base.rstrip("/")
+    if b.endswith("/v1/messages"):
+        return b
+    if b.endswith("/v1"):
+        return b + "/messages"
+    return b + "/v1/messages"
+
+
+def _stream_anthropic(
+    settings: dict[str, Any],
+    system: str,
+    user: str,
+    *,
+    max_tokens: int = 4096,
+) -> Generator[str, None, None]:
+    base = normalize_api_base(settings.get("api_base_url"), "anthropic")
+    url = _anthropic_messages_url(base)
+    headers = {
+        "x-api-key": settings["api_key"],
+        "anthropic-version": "2023-06-01",
+        "content-type": "application/json",
+    }
+    if "anthropic.com" not in base:
+        headers["authorization"] = f"Bearer {settings['api_key']}"
+    body = {
+        "model": (settings.get("model_name") or "").strip(),
+        "max_tokens": max_tokens,
+        "temperature": float(settings.get("temperature") or 0.3),
+        "system": system,
+        "messages": [{"role": "user", "content": user}],
+        "stream": True,
+    }
+    with httpx.Client(timeout=90.0) as client:
+        with client.stream("POST", url, headers=headers, json=body) as resp:
+            if resp.status_code >= 400:
+                err_text = resp.read().decode("utf-8", errors="replace")[:500]
+                raise RuntimeError(f"Anthropic HTTP {resp.status_code}: {err_text}")
+            event_type = ""
+            for line in resp.iter_lines():
+                if not line:
+                    continue
+                if line.startswith("event:"):
+                    event_type = line[6:].strip()
+                    continue
+                if not line.startswith("data:"):
+                    continue
+                data = line[5:].strip()
+                if data == "[DONE]":
+                    break
+                try:
+                    payload = json.loads(data)
+                except json.JSONDecodeError:
+                    continue
+                if payload.get("type") == "content_block_delta" or event_type == "content_block_delta":
+                    delta = payload.get("delta") or {}
+                    text = delta.get("text") or ""
+                    if text:
+                        yield text
+
+
+def stream_llm_text(
+    settings: dict[str, Any],
+    system: str,
+    user: str,
+    *,
+    max_tokens: int | None = None,
+) -> Generator[str, None, None]:
+    protocol = str(settings.get("api_protocol") or "openai").lower()
+    if protocol == "anthropic":
+        yield from _stream_anthropic(settings, system, user, max_tokens=max_tokens or 4096)
+    else:
+        yield from _stream_openai(settings, system, user, max_tokens=max_tokens)
+
+
+def _complete_once(settings: dict[str, Any], prompt: str) -> str:
+    chunks = list(stream_llm_text(settings, "你是连接测试助手。", prompt, max_tokens=16))
+    return "".join(chunks).strip()
+
+
+def test_llm_connection(db: Session) -> dict[str, Any]:
+    """Minimal call to verify OpenAI or Anthropic endpoint."""
+    settings = get_llm_settings(db)
+    if not settings.get("api_key"):
+        return {"ok": False, "error": "未配置 API Key"}
+    model = (settings.get("model_name") or "").strip()
+    if not model:
+        return {"ok": False, "error": "未配置模型名称"}
+    protocol = settings.get("api_protocol") or "openai"
+    base = normalize_api_base(settings.get("api_base_url"), protocol)
+    try:
+        text = _complete_once(settings, "只回复：ok")
+        return {
+            "ok": True,
+            "api_protocol": protocol,
+            "api_base_url": base,
+            "model_name": model,
+            "reply": text[:120],
+        }
+    except Exception as e:
+        msg = str(e)
+        hint = ""
+        low = msg.lower()
+        if "connection" in low or "timed out" in low or "connect" in low:
+            hint = "无法连通 API 地址，请检查网络/代理。"
+        elif "401" in msg or "unauthorized" in low or ("invalid" in low and "key" in low):
+            hint = "API Key 无效，请到对应平台控制台复制正确密钥。"
+        elif "404" in msg or "does not exist" in low or "model" in low:
+            hint = "模型名可能不对。OpenAI 协议用平台模型 ID；Anthropic 用 Claude 模型名。"
+        elif "402" in msg or "balance" in low or "quota" in low:
+            hint = "账户余额或配额不足。"
+        return {
+            "ok": False,
+            "api_protocol": protocol,
+            "api_base_url": base,
+            "model_name": model,
+            "error": msg,
+            "hint": hint,
+        }
 
 
 def _build_context(db: Session, sector_code: str) -> dict:
@@ -94,62 +369,78 @@ def _build_context(db: Session, sector_code: str) -> dict:
         "scores": scores,
         "messages_by_type": grouped,
         "market_context": [
-            {"title": m.title, "source": m.source, "matched": False} for m in context_msgs
+            {
+                "title": m.title,
+                "source": m.source,
+                "type": m.message_type,
+                "sentiment": m.sentiment_score,
+            }
+            for m in context_msgs
         ],
-        "market": sector_data.get_market_overview(),
-        "is_synthetic_history": hist.get("is_synthetic_history", False),
+        "market": sector_data.get_market_overview(db),
+        "is_synthetic_history": hist.get("is_synthetic_history"),
         "data_quality": scores.get("data_quality"),
     }
 
 
 def _extract_json(text: str) -> dict:
-    text = text.strip()
-    try:
-        return json.loads(text)
-    except json.JSONDecodeError:
-        m = re.search(r"\{[\s\S]*\}", text)
-        if m:
-            try:
-                return json.loads(m.group(0))
-            except json.JSONDecodeError:
-                pass
-    return {
+    text = (text or "").strip()
+    fallback = {
         "direction": "down",
         "probability_up": 0.45,
         "agent_score": -0.1,
-        "confidence": "low",
         "headline": "模型未返回结构化结果，暂按偏谨慎处理",
-        "analysis_detail": text[:2000] or "无详解",
-        "bull_case": "",
-        "bear_case": "",
-        "key_evidence": [],
+        "analysis_detail": "无详解",
+        "confidence": "low",
         "key_points": [],
-        "risks": ["模型未返回结构化 JSON，请检查模型兼容性"],
-        "cross_validation": "",
-        "quant_adoption": "",
+        "risks": ["模型输出无法解析"],
+    }
+    if not text:
+        return fallback
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        pass
+    m = re.search(r"\{[\s\S]*\}", text)
+    if m:
+        try:
+            return json.loads(m.group(0))
+        except json.JSONDecodeError:
+            pass
+    return {
+        **fallback,
+        "analysis_detail": text[:2000] or "无详解",
+        "raw": text[:2000],
     }
 
 
 def run_prediction_stream(db: Session, sector_code: str) -> Generator[str, None, None]:
     settings = get_llm_settings(db)
     if not settings.get("api_key"):
-        yield _sse({"type": "error", "message": "请先在设置页配置 API Key"})
+        yield _sse(
+            {
+                "type": "error",
+                "message": "未配置 API Key，请先到设置页填写（OpenAI 或 Anthropic 协议均可）",
+            }
+        )
+        return
+    if not (settings.get("model_name") or "").strip():
+        yield _sse({"type": "error", "message": "未配置模型名称"})
         return
 
+    yield _sse({"type": "status", "message": "正在汇总板块消息与量化信号…"})
     ctx = _build_context(db, sector_code)
-    sector_name = (ctx["sector"] or {}).get("name") or sector_code
+    sector = ctx["sector"]
+    if not sector:
+        yield _sse({"type": "error", "message": "板块不存在"})
+        return
 
-    yield _sse({"type": "status", "message": f"正在收集 {sector_name} 板块数据与消息…"})
+    sector_name = sector.get("name") or sector_code
     yield _sse(
         {
-            "type": "context",
-            "data": {
-                "sector": ctx["sector"],
-                "scores_preview": {
-                    k: v.get("score")
-                    for k, v in ctx["scores"]["breakdown"].items()
-                    if k != "agent"
-                },
+            "type": "status",
+            "message": f"已匹配相关消息，准备调用大模型（{settings.get('api_protocol')}）…",
+            "meta": {
                 "message_counts": {k: len(v) for k, v in ctx["messages_by_type"].items()},
                 "is_synthetic_history": ctx.get("is_synthetic_history"),
                 "data_quality": ctx.get("data_quality"),
@@ -176,27 +467,11 @@ def run_prediction_stream(db: Session, sector_code: str) -> Generator[str, None,
 
     yield _sse({"type": "status", "message": "正在调用大模型进行深度分析…"})
 
-    client = OpenAI(
-        api_key=settings["api_key"],
-        base_url=settings["api_base_url"] or None,
-    )
-
     analysis_text = ""
     try:
-        stream = client.chat.completions.create(
-            model=settings["model_name"],
-            temperature=float(settings.get("temperature") or 0.3),
-            messages=[
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": user},
-            ],
-            stream=True,
-        )
-        for chunk in stream:
-            delta = chunk.choices[0].delta.content or ""
-            if delta:
-                analysis_text += delta
-                yield _sse({"type": "token", "content": delta})
+        for delta in stream_llm_text(settings, SYSTEM_PROMPT, user):
+            analysis_text += delta
+            yield _sse({"type": "token", "content": delta})
     except Exception as e:
         logger.exception("LLM call failed")
         yield _sse({"type": "error", "message": f"模型调用失败: {e}"})
@@ -220,7 +495,6 @@ def run_prediction_stream(db: Session, sector_code: str) -> Generator[str, None,
     except (TypeError, ValueError):
         agent_prob = None
 
-    # align score with direction if model inconsistent
     if direction == "up" and agent_score < 0:
         agent_score = abs(agent_score) or 0.15
     if direction == "down" and agent_score > 0:
@@ -232,7 +506,6 @@ def run_prediction_stream(db: Session, sector_code: str) -> Generator[str, None,
         agent_score=agent_score,
         agent_probability_up=agent_prob,
     )
-    # prefer model confidence when provided and not higher than formula allows under weak data
     model_conf = str(parsed.get("confidence") or "").lower()
     if model_conf in ("high", "medium", "low"):
         order = {"low": 0, "medium": 1, "high": 2}

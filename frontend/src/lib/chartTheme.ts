@@ -1,13 +1,13 @@
-/** Shared ECharts theme — brand blue separate from rise/fall */
+/** Shared ECharts theme — dark cabin; brand blue separate from rise/fall */
 export const chartTheme = {
-  axis: "#5b6573",
-  axisLine: "#e2e6eb",
-  splitLine: "#eef1f4",
-  muted: "#94a3b8",
-  rise: "#dc2626",
-  fall: "#16a34a",
-  accent: "#1d4ed8",
-  accentSoft: "rgba(29, 78, 216, 0.18)",
-  tooltipBg: "#ffffff",
-  tooltipBorder: "#e2e6eb",
+  axis: "#8b9bb4",
+  axisLine: "#1e2a40",
+  splitLine: "rgba(120, 150, 200, 0.1)",
+  muted: "#64748b",
+  rise: "#f04343",
+  fall: "#22c55e",
+  accent: "#3b82f6",
+  accentSoft: "rgba(59, 130, 246, 0.22)",
+  tooltipBg: "#0e1628",
+  tooltipBorder: "rgba(120, 150, 200, 0.25)",
 };

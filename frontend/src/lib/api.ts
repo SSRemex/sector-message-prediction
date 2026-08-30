@@ -1,14 +1,29 @@
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE || "http://127.0.0.1:8000/api";
 
+function friendlyFetchError(e: unknown): Error {
+  const msg = e instanceof Error ? e.message : String(e);
+  if (msg === "Failed to fetch" || msg.includes("NetworkError") || msg.includes("fetch")) {
+    return new Error(
+      `无法连接后端（${API_BASE}）。请确认已启动 uvicorn :8000，且浏览器能访问该地址。`
+    );
+  }
+  return e instanceof Error ? e : new Error(msg);
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${API_BASE}${path}`, {
-    ...init,
-    headers: {
-      "Content-Type": "application/json",
-      ...(init?.headers || {}),
-    },
-    cache: "no-store",
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}${path}`, {
+      ...init,
+      headers: {
+        "Content-Type": "application/json",
+        ...(init?.headers || {}),
+      },
+      cache: "no-store",
+    });
+  } catch (e) {
+    throw friendlyFetchError(e);
+  }
   if (!res.ok) {
     const text = await res.text();
     throw new Error(text || res.statusText);
@@ -170,13 +185,24 @@ export const api = {
     >(`/sectors/${code}/predictions`),
   getSettings: () =>
     request<{
+      api_protocol?: string;
+      provider_id?: string;
       api_base_url: string;
       model_name: string;
       temperature: number;
       has_api_key: boolean;
       api_key_masked: string;
+      presets?: Array<{
+        id: string;
+        label: string;
+        protocol?: string;
+        api_base_url: string;
+        model_name: string;
+      }>;
     }>("/settings/llm"),
   saveSettings: (body: {
+    api_protocol?: string;
+    provider_id?: string;
     api_base_url?: string;
     api_key?: string;
     model_name?: string;
@@ -186,6 +212,16 @@ export const api = {
       method: "PUT",
       body: JSON.stringify(body),
     }),
+  testLlm: () =>
+    request<{
+      ok: boolean;
+      api_protocol?: string;
+      api_base_url?: string;
+      model_name?: string;
+      reply?: string;
+      error?: string;
+      hint?: string;
+    }>("/settings/llm/test", { method: "POST" }),
   collectorsHealth: () => request<CollectorHealth[]>("/collectors/health"),
   runCollectors: (tiers = "P0") =>
     request<{

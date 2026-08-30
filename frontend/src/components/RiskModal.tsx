@@ -36,7 +36,7 @@ export function RiskModal() {
         <div className="card max-w-lg p-6">
           <h2 className="text-xl font-semibold text-ink">请先配置大模型</h2>
           <p className="mt-3 text-sm leading-relaxed text-muted">
-            板块涨跌预测依赖 OpenAI 兼容接口。请填写 API 地址、密钥与模型名称后再开始预测。
+            板块涨跌预测依赖大模型。请选择服务商（OpenAI 或 Anthropic 协议），填写 API Key 与模型名称后再开始预测。
           </p>
           <div className="mt-5 flex gap-2">
             <button
@@ -50,7 +50,7 @@ export function RiskModal() {
             </button>
             <button
               onClick={() => setStep(null)}
-              className="rounded-xl border border-line px-4 py-2.5 text-sm text-muted hover:bg-black/[0.03]"
+              className="rounded-xl border border-line px-4 py-2.5 text-sm text-muted hover:bg-white/[0.04]"
             >
               稍后再说
             </button>
