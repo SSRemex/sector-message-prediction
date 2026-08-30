@@ -12,13 +12,13 @@
 
 选择概念 / 行业板块，搜索或刷新列表，进入详情后启动预测。
 
-![板块首页](docs/screenshots/01-home.png)
-
 ### 预测流程
 
 五步流水线：P0 消息采集 → 联网搜索 → 信号汇总 → 八维量化 → 大模型分析，SSE 实时展示进度。
 
 ![预测流程](docs/screenshots/02-predict.png)
+
+![](E:\AI项目\sector-message-prediction\docs\screenshots\03-predict.png)
 
 ---
 
@@ -128,9 +128,3 @@ NEXT_PUBLIC_API_BASE=http://127.0.0.1:8000/api
 ## 风险声明
 
 本系统基于公开数据与 AI 分析生成结果，**不构成投资建议**。股市有风险，投资需谨慎。
-
----
-
-## License
-
-MIT
