@@ -18,7 +18,7 @@
 
 ![预测流程](docs/screenshots/02-predict.png)
 
-![](E:\AI项目\sector-message-prediction\docs\screenshots\03-predict.png)
+![预测流程](docs/screenshots/03-predict.png)
 
 ---
 
