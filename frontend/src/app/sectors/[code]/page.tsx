@@ -34,7 +34,7 @@ export default function SectorDetailPage() {
   const { push } = useToast();
   const [sector, setSector] = useState<Sector | null>(null);
   const [history, setHistory] = useState<HistoryBar[]>([]);
-  const [histMeta, setHistMeta] = useState({ data_source: "cache", is_synthetic: false });
+  const [histMeta, setHistMeta] = useState({ data_source: "cache" });
   const [messages, setMessages] = useState<MessageItem[]>([]);
   const [matchedCount, setMatchedCount] = useState(0);
   const [constituents, setConstituents] = useState<
@@ -52,7 +52,7 @@ export default function SectorDetailPage() {
   const refreshLive = async () => {
     if (!code) return;
     setRefreshingLive(true);
-    push("正在拉取真实行情…");
+    push("正在拉取行情…");
     try {
       await api.sectors({ refresh: true, limit: 5 });
       const [s, h] = await Promise.all([
@@ -62,14 +62,11 @@ export default function SectorDetailPage() {
       setSector(s);
       setMatchedCount(s.matched_message_count ?? matchedCount);
       setHistory(h.items);
-      setHistMeta({
-        data_source: h.data_source,
-        is_synthetic: h.is_synthetic_history,
-      });
-      if (h.is_synthetic_history || s.data_source === "seed") {
-        push("东财接口仍不可用，暂用缓存/演示数据。请检查本机网络或代理（MARKET_HTTP_PROXY）", "err");
+      setHistMeta({ data_source: h.data_source });
+      if (h.data_source === "error") {
+        push("行情获取失败，请检查网络连接", "err");
       } else {
-        push("已更新为真实行情");
+        push("行情已更新");
       }
     } catch (e) {
       push(e instanceof Error ? e.message : "刷新失败", "err");
@@ -117,10 +114,7 @@ export default function SectorDetailPage() {
       .then((h) => {
         if (cancelled) return;
         setHistory(h.items);
-        setHistMeta({
-          data_source: h.data_source,
-          is_synthetic: h.is_synthetic_history,
-        });
+        setHistMeta({ data_source: h.data_source });
       })
       .catch(console.error)
       .finally(() => {
@@ -233,7 +227,7 @@ export default function SectorDetailPage() {
   }
 
   return (
-    <div className="space-y-4 pb-24">
+    <div className="space-y-4 pb-8">
       {stillLoading && <LoadGuide steps={steps} tip={guideText} />}
 
       <section className="card space-y-4 p-4 animate-fade-up">
@@ -250,10 +244,15 @@ export default function SectorDetailPage() {
               <span className={`font-data text-xl ${changeColor(sector.change_pct)}`}>
                 {fmtPct(sector.change_pct)}
               </span>
-              {(sector.data_source === "seed" || histMeta.is_synthetic) && (
-                <span className="badge-seed">演示数据 · 点击下方刷新真实行情</span>
-              )}
-              {sector.data_source !== "seed" && !histMeta.is_synthetic && (
+              {sector.data_source === "names" ? (
+                <span className="rounded-full border border-line bg-white/[0.04] px-2 py-0.5 text-[11px] text-muted">
+                  行情待更新 · 可先查看消息与预测
+                </span>
+              ) : histMeta.data_source === "error" ? (
+                <span className="rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[11px] text-amber-400">
+                  行情获取失败
+                </span>
+              ) : (
                 <span className="rounded-full border border-fall/30 bg-fall/10 px-2 py-0.5 text-[11px] text-fall">
                   真实行情
                 </span>
@@ -271,7 +270,7 @@ export default function SectorDetailPage() {
             onClick={refreshLive}
             className="rounded-xl border border-line px-3 py-2 text-xs text-muted hover:bg-white/[0.04] disabled:opacity-40"
           >
-            {refreshingLive ? "刷新中…" : "刷新真实行情"}
+            {refreshingLive ? "刷新中…" : "刷新行情"}
           </button>
         </div>
 
@@ -286,17 +285,6 @@ export default function SectorDetailPage() {
         </Link>
         <p className="text-center text-[11px] text-muted">仅供参考，不构成投资建议</p>
       </section>
-
-      {/* Sticky mobile CTA */}
-      <div className="fixed bottom-0 left-0 right-0 z-30 border-t border-line bg-[#0a101c]/95 p-3 backdrop-blur md:hidden">
-        <Link
-          href={`/predict/${sector.code}`}
-          className="flex w-full items-center justify-center gap-2 rounded-xl bg-accent py-3.5 text-sm font-semibold text-white"
-        >
-          <Sparkles size={16} />
-          开始预测明日涨跌
-        </Link>
-      </div>
 
       <section className="card p-4">
         <div className="mb-2 flex items-center justify-between">
@@ -327,8 +315,11 @@ export default function SectorDetailPage() {
         ) : history.length > 0 ? (
           <KlineChart data={history} />
         ) : (
-          <div className="flex h-[380px] items-center justify-center text-sm text-muted">
-            暂无 K 线数据
+          <div className="flex h-[380px] flex-col items-center justify-center gap-2 text-sm text-muted">
+            <p>暂无 K 线数据</p>
+            {histMeta.data_source === "error" && (
+              <p className="text-xs text-amber-400">行情获取失败，请检查网络后点击「刷新行情」</p>
+            )}
           </div>
         )}
       </section>

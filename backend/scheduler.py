@@ -26,13 +26,8 @@ def _run_tier(tier: str) -> None:
 
 
 def _refresh_sectors() -> None:
-    db = SessionLocal()
-    try:
-        sector_data.fetch_and_cache_sectors(db)
-    except Exception:
-        logger.exception("Sector refresh failed")
-    finally:
-        db.close()
+    if not sector_data.start_background_refresh():
+        logger.debug("Scheduled sector refresh skipped (already running or cooldown)")
 
 
 def start_scheduler() -> None:

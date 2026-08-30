@@ -33,8 +33,6 @@ def init_db():
     from models import models as _models  # noqa: F401
     from sqlalchemy import text
 
-    from services.seed_sectors import SEED_SECTORS
-
     Base.metadata.create_all(bind=engine)
     # lightweight column migrations for existing sqlite files
     with engine.connect() as conn:
@@ -44,18 +42,7 @@ def init_db():
         cols_h = {r[1] for r in conn.execute(text("PRAGMA table_info(sector_history)")).fetchall()}
         if "is_synthetic" not in cols_h:
             conn.execute(text("ALTER TABLE sector_history ADD COLUMN is_synthetic BOOLEAN DEFAULT 0"))
-        # mark known seed board codes (from fallback) so UI can badge them
-        codes = ",".join(f"'{s['code']}'" for s in SEED_SECTORS)
-        conn.execute(
-            text(
-                f"UPDATE sector_cache SET data_source='seed' "
-                f"WHERE code IN ({codes}) AND (data_source IS NULL OR data_source='' OR data_source='live')"
-            )
-        )
-        conn.execute(
-            text(
-                f"UPDATE sector_history SET is_synthetic=1 "
-                f"WHERE code IN ({codes}) AND (is_synthetic IS NULL OR is_synthetic=0)"
-            )
-        )
+        # purge legacy demo/seed data
+        conn.execute(text("DELETE FROM sector_cache WHERE data_source = 'seed'"))
+        conn.execute(text("DELETE FROM sector_history WHERE is_synthetic = 1"))
         conn.commit()

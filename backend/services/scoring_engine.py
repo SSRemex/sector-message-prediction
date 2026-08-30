@@ -1,7 +1,9 @@
 """Quant scoring engine for sector up/down probability."""
 from __future__ import annotations
 
+import logging
 import math
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeout
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -12,7 +14,9 @@ from sqlalchemy.orm import Session
 from models import Message, SectorCache
 from services import sector_data
 
+logger = logging.getLogger(__name__)
 WEIGHTS_PATH = Path(__file__).resolve().parent.parent / "config" / "scoring_weights.yaml"
+_MARKET_OVERVIEW_TIMEOUT = 8.0
 
 
 def load_weights() -> dict:
@@ -190,7 +194,16 @@ def score_sentiment_dim(db: Session, sector_code: str) -> dict:
 
 
 def score_market() -> dict:
-    overview = sector_data.get_market_overview()
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            fut = pool.submit(sector_data.get_market_overview)
+            overview = fut.result(timeout=_MARKET_OVERVIEW_TIMEOUT)
+    except FuturesTimeout:
+        logger.warning("Market overview timed out after %.0fs", _MARKET_OVERVIEW_TIMEOUT)
+        return {"score": 0.0, "detail": "大盘数据不可用（超时）"}
+    except Exception as e:
+        logger.warning("Market overview failed: %s", e)
+        return {"score": 0.0, "detail": "大盘数据不可用"}
     indices = overview.get("indices") if isinstance(overview, dict) else None
     if not indices:
         indices = {k: v for k, v in (overview or {}).items() if isinstance(v, dict) and "change_pct" in v}
@@ -224,7 +237,11 @@ def compute_scores(
 ) -> dict[str, Any]:
     cfg = load_weights()
     weights = cfg.get("weights", {})
-    hist_payload = sector_data.get_sector_history(db, sector_code, days=60)
+    sector = db.query(SectorCache).filter(SectorCache.code == sector_code).first()
+    allow_network = (getattr(sector, "data_source", None) or "live") not in ("names",)
+    hist_payload = sector_data.get_sector_history(
+        db, sector_code, days=60, allow_network=allow_network
+    )
     history = hist_payload.get("items") or []
 
     news = score_news(db, sector_code)
@@ -271,12 +288,9 @@ def compute_scores(
     news_count = int(news.get("count") or 0)
     event_count = int(event.get("count") or 0)
     weak = news_count == 0 and event_count == 0
-    if hist_payload.get("is_synthetic_history") and confidence == "high":
-        confidence = "medium"
     if weak and confidence == "high":
         confidence = "low"
 
-    sector = db.query(SectorCache).filter(SectorCache.code == sector_code).first()
     return {
         "sector_code": sector_code,
         "sector_name": sector.name if sector else sector_code,
@@ -289,6 +303,5 @@ def compute_scores(
         "final_score": round(final, 4),
         "breakdown": breakdown,
         "data_source": hist_payload.get("data_source"),
-        "is_synthetic_history": hist_payload.get("is_synthetic_history", False),
         "data_quality": "weak" if weak else "ok",
     }

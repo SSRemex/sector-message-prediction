@@ -169,18 +169,6 @@ body {
   }
 }
 
-.badge-seed {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  border-radius: 999px;
-  background: rgba(245, 158, 11, 0.12);
-  color: #fbbf24;
-  border: 1px solid rgba(251, 191, 36, 0.35);
-  font-size: 11px;
-  padding: 2px 8px;
-}
-
 .prose-analysis {
   line-height: 1.75;
   color: var(--text);

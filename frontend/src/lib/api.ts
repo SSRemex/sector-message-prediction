@@ -41,7 +41,7 @@ export type Sector = {
   turnover: number | null;
   leading_stock: string | null;
   updated_at?: string | null;
-  data_source?: "live" | "cache" | "seed";
+  data_source?: "live" | "ths" | "names" | "cache" | "error";
   matched_message_count?: number;
   collector_summary?: { ok: number; bad: number; total: number };
   recent_predictions?: Array<{
@@ -68,7 +68,6 @@ export type HistoryBar = {
 export type HistoryResponse = {
   items: HistoryBar[];
   data_source: string;
-  is_synthetic_history: boolean;
 };
 
 export type MessageItem = {
@@ -112,7 +111,6 @@ export type ScoreResult = {
   disclaimer?: string;
   generated_at?: string;
   data_source?: string;
-  is_synthetic_history?: boolean;
   data_quality?: string;
 };
 

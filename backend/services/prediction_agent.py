@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeout
 from datetime import datetime, timedelta
 from typing import Any, Generator
 
@@ -14,7 +15,9 @@ from sqlalchemy.orm import Session
 from config.agent_prompts import SYSTEM_PROMPT, USER_TASK
 from models import Message, Prediction, Setting
 from services import sector_data
+from services.news_collector.registry import ALL_COLLECTORS, run_collector
 from services.scoring_engine import compute_scores
+from services.web_search import persist_search_results, search_sector_news
 
 logger = logging.getLogger(__name__)
 
@@ -327,9 +330,19 @@ def test_llm_connection(db: Session) -> dict[str, Any]:
         }
 
 
-def _build_context(db: Session, sector_code: str) -> dict:
+def _build_context(
+    db: Session,
+    sector_code: str,
+    *,
+    web_search_results: list[dict] | None = None,
+) -> dict:
     sector = sector_data.get_sector(db, sector_code)
-    hist = sector_data.get_sector_history(db, sector_code, days=10)
+    hist = sector_data.get_sector_history(
+        db,
+        sector_code,
+        days=10,
+        allow_network=(sector or {}).get("data_source") not in ("names",),
+    )
     history = hist.get("items") or []
     scores = compute_scores(db, sector_code)
 
@@ -360,14 +373,32 @@ def _build_context(db: Session, sector_code: str) -> dict:
                 "reliability": m.reliability_weight,
                 "published_at": m.published_at.isoformat() if m.published_at else None,
                 "matched": True,
+                "url": m.url,
             }
         )
+
+    web_hits = web_search_results or []
+    if web_hits:
+        grouped.setdefault("web_search", [])
+        for item in web_hits[:12]:
+            grouped["web_search"].append(
+                {
+                    "title": item.get("title"),
+                    "source": item.get("source") or "web_search",
+                    "source_tier": "WEB",
+                    "snippet": item.get("snippet"),
+                    "url": item.get("url"),
+                    "published_at": item.get("published_at"),
+                    "matched": True,
+                }
+            )
 
     return {
         "sector": sector,
         "history_tail": history[-5:] if history else [],
         "scores": scores,
         "messages_by_type": grouped,
+        "web_search_results": web_hits,
         "market_context": [
             {
                 "title": m.title,
@@ -377,8 +408,7 @@ def _build_context(db: Session, sector_code: str) -> dict:
             }
             for m in context_msgs
         ],
-        "market": sector_data.get_market_overview(db),
-        "is_synthetic_history": hist.get("is_synthetic_history"),
+        "market": sector_data.get_market_overview(),
         "data_quality": scores.get("data_quality"),
     }
 
@@ -414,6 +444,41 @@ def _extract_json(text: str) -> dict:
     }
 
 
+def _run_p0_collectors(db: Session, *, timeout_per: float = 45.0) -> list[dict]:
+    """Run P0 collectors with per-collector timeout so predict SSE doesn't hang."""
+    results: list[dict] = []
+    for collector in ALL_COLLECTORS:
+        if collector.tier != "P0":
+            continue
+        pool = ThreadPoolExecutor(max_workers=1)
+        fut = pool.submit(run_collector, db, collector)
+        try:
+            results.append(fut.result(timeout=timeout_per))
+        except FuturesTimeout:
+            logger.warning("Collector %s timed out after %.0fs", collector.name, timeout_per)
+            results.append(
+                {"name": collector.name, "status": "timeout", "inserted": 0, "fetched": 0}
+            )
+        except Exception as e:
+            logger.exception("Collector %s failed during predict", collector.name)
+            results.append({"name": collector.name, "status": "error", "error": str(e)[:120]})
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+    return results
+
+
+def _sse_step(step_id: str, status: str, message: str, detail: str | None = None) -> str:
+    return _sse(
+        {
+            "type": "step",
+            "id": step_id,
+            "status": status,
+            "message": message,
+            "detail": detail,
+        }
+    )
+
+
 def run_prediction_stream(db: Session, sector_code: str) -> Generator[str, None, None]:
     settings = get_llm_settings(db)
     if not settings.get("api_key"):
@@ -428,22 +493,84 @@ def run_prediction_stream(db: Session, sector_code: str) -> Generator[str, None,
         yield _sse({"type": "error", "message": "未配置模型名称"})
         return
 
-    yield _sse({"type": "status", "message": "正在汇总板块消息与量化信号…"})
-    ctx = _build_context(db, sector_code)
-    sector = ctx["sector"]
+    sector = sector_data.get_sector(db, sector_code)
     if not sector:
         yield _sse({"type": "error", "message": "板块不存在"})
         return
 
     sector_name = sector.get("name") or sector_code
+    web_hits: list[dict] = []
+
+    # Step 1: P0 collectors
+    yield _sse_step("collect", "running", "正在采集 P0 消息（快讯/公告/研报等）…")
+    try:
+        collector_results = _run_p0_collectors(db)
+        inserted = sum(r.get("inserted") or 0 for r in collector_results)
+        fetched = sum(r.get("fetched") or 0 for r in collector_results)
+        ok = sum(1 for r in collector_results if r.get("status") == "ok")
+        yield _sse_step(
+            "collect",
+            "done",
+            "P0 消息采集完成",
+            f"采集 {fetched} 条，新增 {inserted} 条（{ok}/{len(collector_results)} 渠道成功）",
+        )
+    except Exception as e:
+        logger.exception("P0 collect during predict failed")
+        yield _sse_step("collect", "error", "P0 采集部分失败", str(e)[:120])
+
+    # Step 2: Web search
+    yield _sse_step("search", "running", "正在联网搜索板块相关新闻…")
+    try:
+        web_hits = search_sector_news(sector_name)
+        if web_hits:
+            stored = persist_search_results(db, sector_name, sector_code, web_hits)
+            yield _sse_step(
+                "search",
+                "done",
+                "联网搜索完成",
+                f"找到 {len(web_hits)} 条，入库 {stored} 条",
+            )
+        else:
+            yield _sse_step(
+                "search",
+                "error",
+                "未搜索到新消息",
+                "将使用本地已采集消息继续预测",
+            )
+    except Exception as e:
+        logger.exception("Web search during predict failed")
+        yield _sse_step("search", "error", "联网搜索失败", str(e)[:120])
+
+    # Step 3: Aggregate context
+    yield _sse_step("aggregate", "running", "正在汇总本地消息与搜索信号…")
+    ctx = _build_context(db, sector_code, web_search_results=web_hits)
+    msg_counts = {k: len(v) for k, v in ctx["messages_by_type"].items()}
+    total_msgs = sum(msg_counts.values())
+    yield _sse_step(
+        "aggregate",
+        "done",
+        "消息汇总完成",
+        f"共 {total_msgs} 条相关信号",
+    )
+
+    # Step 4: Quant scores (recompute after new messages)
+    yield _sse_step("score", "running", "正在计算八维量化评分…")
+    scores = compute_scores(db, sector_code)
+    ctx["scores"] = scores
+    yield _sse_step(
+        "score",
+        "done",
+        "量化评分完成",
+        f"公式看涨概率 {(scores.get('probability_up', 0) * 100):.1f}%",
+    )
+
     yield _sse(
         {
             "type": "status",
-            "message": f"已匹配相关消息，准备调用大模型（{settings.get('api_protocol')}）…",
+            "message": f"准备调用大模型（{settings.get('api_protocol')}）…",
             "meta": {
-                "message_counts": {k: len(v) for k, v in ctx["messages_by_type"].items()},
-                "is_synthetic_history": ctx.get("is_synthetic_history"),
-                "data_quality": ctx.get("data_quality"),
+                "message_counts": msg_counts,
+                "data_quality": scores.get("data_quality"),
             },
         }
     )
@@ -454,18 +581,19 @@ def run_prediction_stream(db: Session, sector_code: str) -> Generator[str, None,
             "sector_today": ctx["sector"],
             "recent_bars": ctx["history_tail"],
             "messages_by_type": ctx["messages_by_type"],
+            "web_search_results": ctx.get("web_search_results") or [],
             "market_context": ctx["market_context"],
             "quant_scores": ctx["scores"]["breakdown"],
             "quant_probability_up": ctx["scores"].get("probability_up"),
             "market": ctx["market"],
-            "is_synthetic_history": ctx.get("is_synthetic_history"),
             "data_quality": ctx.get("data_quality"),
             "task": USER_TASK,
         },
         ensure_ascii=False,
     )
 
-    yield _sse({"type": "status", "message": "正在调用大模型进行深度分析…"})
+    # Step 5: LLM
+    yield _sse_step("llm", "running", "大模型正在深度分析…")
 
     analysis_text = ""
     try:
@@ -474,8 +602,11 @@ def run_prediction_stream(db: Session, sector_code: str) -> Generator[str, None,
             yield _sse({"type": "token", "content": delta})
     except Exception as e:
         logger.exception("LLM call failed")
+        yield _sse_step("llm", "error", "模型调用失败", str(e)[:120])
         yield _sse({"type": "error", "message": f"模型调用失败: {e}"})
         return
+
+    yield _sse_step("llm", "done", "分析完成")
 
     parsed = _extract_json(analysis_text)
     direction = str(parsed.get("direction") or "").lower()

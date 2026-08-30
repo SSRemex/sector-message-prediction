@@ -1,6 +1,7 @@
 """API routers."""
 from __future__ import annotations
 
+import logging
 from datetime import datetime
 from typing import Optional
 
@@ -24,6 +25,7 @@ from services.rematch import rematch_all_messages
 from services.scoring_engine import compute_scores
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 
 class SettingsIn(BaseModel):
@@ -66,13 +68,10 @@ def sectors(
     refresh: bool = False,
     db: Session = Depends(get_db),
 ):
-    refreshing = False
     if refresh:
-        refreshing = sector_data.start_background_refresh()
-        # if already refreshing, still true for UI
-        refreshing = refreshing or sector_data.is_refreshing()
+        sector_data.start_background_refresh(force=True)
     items = sector_data.list_sectors(db, board_type=board_type, keyword=keyword, limit=limit)
-    return {"items": items, "refreshing": refreshing}
+    return {"items": items, "refreshing": sector_data.is_refreshing()}
 
 
 @router.get("/sectors/{code}")
@@ -304,21 +303,34 @@ def sector_predictions(code: str, limit: int = 10, db: Session = Depends(get_db)
 
 
 @router.get("/predict/{code}")
-def predict(code: str, db: Session = Depends(get_db)):
-    if not sector_data.get_sector(db, code):
-        raise HTTPException(404, "板块不存在")
+def predict(code: str):
+    from models.database import SessionLocal
+
+    check_db = SessionLocal()
+    try:
+        if not sector_data.get_sector(check_db, code):
+            raise HTTPException(404, "板块不存在")
+    finally:
+        check_db.close()
 
     def event_gen():
-        from models.database import SessionLocal
-
         local = SessionLocal()
         try:
+            yield ": connected\n\n"
             for chunk in run_prediction_stream(local, code):
                 yield chunk
         finally:
             local.close()
 
-    return StreamingResponse(event_gen(), media_type="text/event-stream")
+    return StreamingResponse(
+        event_gen(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @router.get("/risk/ack")

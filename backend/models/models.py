@@ -39,7 +39,7 @@ class SectorCache(Base):
     amount = Column(Float, nullable=True)
     turnover = Column(Float, nullable=True)
     leading_stock = Column(String(64), nullable=True)
-    data_source = Column(String(16), default="live")  # live | seed
+    data_source = Column(String(16), default="live")  # live | ths | cache | error
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 

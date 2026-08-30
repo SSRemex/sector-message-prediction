@@ -5,6 +5,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { AlertTriangle, ChevronDown, ChevronUp, Loader2 } from "lucide-react";
+import {
+  PredictionPipeline,
+  applyStepUpdate,
+  createInitialSteps,
+  type PipelineStep,
+} from "@/components/predict/PredictionPipeline";
 import { api, cn, type ScoreResult } from "@/lib/api";
 
 const GaugeChart = dynamic(
@@ -37,13 +43,14 @@ type AgentPayload = {
 export default function PredictPage() {
   const params = useParams();
   const code = String(params.code || "");
-  const [status, setStatus] = useState("准备中…");
+  const [steps, setSteps] = useState<PipelineStep[]>(createInitialSteps);
   const [tokens, setTokens] = useState("");
   const [result, setResult] = useState<ScoreResult | null>(null);
   const [error, setError] = useState("");
   const [running, setRunning] = useState(false);
   const [showStream, setShowStream] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
+  const userCancelledRef = useRef(false);
   const streamRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -55,6 +62,7 @@ export default function PredictPage() {
   const start = useCallback(async () => {
     if (!code) return;
     abortRef.current?.abort();
+    userCancelledRef.current = false;
     const ac = new AbortController();
     abortRef.current = ac;
 
@@ -62,7 +70,8 @@ export default function PredictPage() {
     setError("");
     setTokens("");
     setResult(null);
-    setStatus("连接预测服务…");
+    setSteps(createInitialSteps());
+    setShowStream(false);
 
     try {
       const res = await fetch(api.predictUrl(code), { signal: ac.signal });
@@ -82,8 +91,20 @@ export default function PredictPage() {
           if (!line) continue;
           try {
             const payload = JSON.parse(line.slice(6));
-            if (payload.type === "status") setStatus(payload.message);
-            if (payload.type === "token") setTokens((t) => t + payload.content);
+            if (payload.type === "step") {
+              setSteps((prev) =>
+                applyStepUpdate(prev, {
+                  id: payload.id,
+                  status: payload.status,
+                  message: payload.message,
+                  detail: payload.detail,
+                })
+              );
+            }
+            if (payload.type === "token") {
+              setShowStream(true);
+              setTokens((t) => t + payload.content);
+            }
             if (payload.type === "result") setResult(payload.data);
             if (payload.type === "error") setError(payload.message);
           } catch {
@@ -92,17 +113,23 @@ export default function PredictPage() {
         }
       }
     } catch (e) {
-      if ((e as Error).name === "AbortError") setStatus("已取消");
-      else setError(e instanceof Error ? e.message : "预测失败");
+      if ((e as Error).name === "AbortError") {
+        if (userCancelledRef.current) {
+          setError("已取消预测");
+        }
+      } else {
+        setError(e instanceof Error ? e.message : "预测失败");
+      }
     } finally {
       setRunning(false);
-      setStatus((s) => (s === "已取消" ? s : "完成"));
     }
   }, [code]);
 
   useEffect(() => {
     start();
-    return () => abortRef.current?.abort();
+    return () => {
+      abortRef.current?.abort();
+    };
   }, [start]);
 
   const agent = (result?.agent || {}) as AgentPayload;
@@ -116,7 +143,7 @@ export default function PredictPage() {
   const isUp = result?.prediction === "up";
 
   return (
-    <div className="space-y-4 pb-16">
+    <div className="space-y-4 pb-8">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <div className="text-xs text-muted">
@@ -128,15 +155,14 @@ export default function PredictPage() {
           <h1 className="mt-1 text-2xl font-semibold tracking-wide text-ink">
             {result?.sector_name || code} · 明日涨跌预测
           </h1>
-          <p className="mt-1 flex items-center gap-2 text-sm text-muted">
-            {running && <Loader2 size={14} className="animate-spin text-accent" />}
-            {status}
-          </p>
         </div>
         <div className="flex gap-2">
           {running && (
             <button
-              onClick={() => abortRef.current?.abort()}
+              onClick={() => {
+                userCancelledRef.current = true;
+                abortRef.current?.abort();
+              }}
               className="rounded-xl border border-line bg-surface px-3 py-2 text-sm text-muted"
             >
               取消
@@ -152,23 +178,27 @@ export default function PredictPage() {
         </div>
       </div>
 
+      <PredictionPipeline steps={steps} running={running} />
+
       {error && (
         <div className="rounded-xl border border-rise/30 bg-rise/5 px-4 py-3 text-sm text-rise">
           {error}
-          <div className="mt-2 text-xs">
-            未配置 Key？前往{" "}
-            <Link href="/settings" className="underline">
-              设置页
-            </Link>
-          </div>
+          {(error.includes("Key") || error.includes("API")) && (
+            <div className="mt-2 text-xs">
+              请检查{" "}
+              <Link href="/settings" className="underline">
+                设置页
+              </Link>
+              中的 API Key 与模型名称
+            </div>
+          )}
         </div>
       )}
 
-      {/* Conclusion bar — rise/fall colors only */}
       {result && (
         <section
           className={cn(
-            "card overflow-hidden border-2 p-5",
+            "card overflow-hidden border-2 p-5 animate-fade-up",
             isUp ? "border-rise/40 bg-rise/[0.04]" : "border-fall/40 bg-fall/[0.04]"
           )}
         >
@@ -195,20 +225,16 @@ export default function PredictPage() {
               <GaugeChart probabilityUp={result.probability_up} prediction={result.prediction} />
             </div>
           </div>
-          {result.is_synthetic_history && (
-            <div className="badge-seed mt-3">演示行情数据，预测仅供体验</div>
-          )}
         </section>
       )}
 
       {!result && running && (
-        <section className="card p-8 text-center text-sm text-muted">
-          <Loader2 className="mx-auto mb-3 animate-spin text-accent" />
-          Agent 正在分析消息面与量化信号…
+        <section className="card flex items-center justify-center gap-2 p-6 text-sm text-muted">
+          <Loader2 size={16} className="animate-spin text-accent" />
+          正在执行预测流程，请稍候…
         </section>
       )}
 
-      {/* Detailed analysis */}
       {(detail || bull || bear) && (
         <section className="card p-5">
           <h2 className="text-sm font-semibold text-ink">详解</h2>
@@ -236,7 +262,6 @@ export default function PredictPage() {
         </section>
       )}
 
-      {/* Evidence */}
       {(evidence.length || agent.key_points?.length || agent.risks?.length) && (
         <section className="grid gap-4 md:grid-cols-3">
           <div className="card p-4">
@@ -270,7 +295,6 @@ export default function PredictPage() {
         </section>
       )}
 
-      {/* Charts secondary */}
       {result?.breakdown && (
         <section className="grid gap-4 lg:grid-cols-2">
           <div className="card p-3">
@@ -308,13 +332,12 @@ export default function PredictPage() {
         </section>
       )}
 
-      {/* Collapsible raw stream — terminal panel */}
       <section className="card overflow-hidden">
         <button
           onClick={() => setShowStream((v) => !v)}
           className="flex w-full items-center justify-between px-4 py-3 text-sm text-ink hover:bg-white/[0.03]"
         >
-          <span className="font-data text-xs tracking-wider text-muted">AGENT · RAW STREAM</span>
+          <span className="font-data text-xs tracking-wider text-muted">查看分析过程（原始输出）</span>
           {showStream ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
         </button>
         {showStream && (
@@ -327,10 +350,10 @@ export default function PredictPage() {
         )}
       </section>
 
-      <div className="fixed bottom-0 left-0 right-0 border-t border-amber-500/30 bg-[#1a1408]/95 px-4 py-2.5 text-center text-xs text-amber-200 backdrop-blur">
+      <p className="text-center text-xs text-amber-200/80">
         {result?.disclaimer ||
           "本系统基于公开数据和 AI 分析生成预测，不代表真实市场走势。股市有风险，投资需谨慎。"}
-      </div>
+      </p>
     </div>
   );
 }

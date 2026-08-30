@@ -15,9 +15,11 @@ export default function HomePage() {
   const [refreshing, setRefreshing] = useState(false);
   const [err, setErr] = useState("");
 
-  const load = async (refresh = false) => {
+  const load = async (opts?: { refresh?: boolean; silent?: boolean }) => {
+    const refresh = opts?.refresh ?? false;
+    const silent = opts?.silent ?? false;
     if (refresh) setRefreshing(true);
-    else setLoading(true);
+    else if (!silent) setLoading(true);
     setErr("");
     try {
       const s = await api.sectors({
@@ -26,18 +28,26 @@ export default function HomePage() {
         limit: 500,
       });
       setSectors(s.items);
-      if (s.refreshing) push("板块行情后台刷新中，稍后再看最新涨跌");
+      setRefreshing(!!s.refreshing);
+      if (refresh && s.refreshing) {
+        push("板块行情后台刷新中，稍后再看最新涨跌");
+      }
     } catch (e) {
       setErr(e instanceof Error ? e.message : "加载失败，请确认后端已启动");
     } finally {
       setLoading(false);
-      setRefreshing(false);
     }
   };
 
   useEffect(() => {
     load();
   }, [tab]);
+
+  useEffect(() => {
+    if (!refreshing && sectors.length > 0) return;
+    const timer = window.setInterval(() => load({ silent: true }), 4000);
+    return () => window.clearInterval(timer);
+  }, [refreshing, sectors.length, tab]);
 
   const filtered = useMemo(() => {
     if (!keyword.trim()) return sectors;
@@ -54,7 +64,7 @@ export default function HomePage() {
           <p className="mt-1 text-sm text-muted">选择板块 → 查看当前情况 → 启动明日涨跌预测</p>
         </div>
         <button
-          onClick={() => load(true)}
+          onClick={() => load({ refresh: true })}
           disabled={refreshing}
           className="inline-flex items-center gap-1.5 rounded-xl border border-line bg-surface px-3 py-2 text-sm text-ink hover:bg-white/[0.04] disabled:opacity-50"
         >
@@ -105,7 +115,7 @@ export default function HomePage() {
         <div className="space-y-3">
           <div className="card flex items-center gap-3 border-accent/20 bg-accent/[0.06] p-3 text-xs text-muted">
             <Loader2 size={14} className="animate-spin text-accent" />
-            正在加载板块列表（优先本地缓存）…
+            正在加载板块列表…
           </div>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
             {Array.from({ length: 12 }).map((_, i) => (
@@ -117,36 +127,54 @@ export default function HomePage() {
           </div>
         </div>
       ) : filtered.length === 0 ? (
-        <div className="card p-8 text-center text-sm text-muted">
-          没有匹配的板块，试试其他关键词或点击「刷新板块」
+        <div className="card space-y-3 p-8 text-center text-sm text-muted">
+          {refreshing && (
+            <div className="mx-auto flex max-w-md items-center justify-center gap-2 text-accent">
+              <Loader2 size={16} className="animate-spin" />
+              <span>正在拉取板块列表，完成后会自动显示…</span>
+            </div>
+          )}
+          <p>
+            {sectors.length === 0
+              ? "暂无板块缓存。数据拉取完成后会自动刷新，也可点击右上角「刷新板块」重试。"
+              : "没有匹配的板块，试试其他关键词或点击「刷新板块」"}
+          </p>
         </div>
       ) : (
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-          {filtered.map((s) => (
-            <Link
-              key={`${s.board_type}-${s.code}`}
-              href={`/sectors/${s.code}`}
-              className="card card-glow block p-4 transition hover:border-accent/40"
-            >
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <div className="font-medium text-ink">{s.name}</div>
-                  <div className="mt-1 font-data text-[11px] text-muted">
-                    {s.board_type === "concept" ? "概念" : "行业"} · {s.code}
-                    {s.data_source === "seed" && (
-                      <span className="ml-1 text-amber-400">演示</span>
-                    )}
+        <div className="space-y-3">
+          {refreshing && (
+            <div className="card flex items-center gap-2 border-accent/20 bg-accent/[0.06] px-3 py-2 text-xs text-muted">
+              <Loader2 size={14} className="animate-spin text-accent" />
+              板块列表已可用；行情数据后台更新中，涨跌幅稍后显示
+            </div>
+          )}
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+            {filtered.map((s) => (
+              <Link
+                key={`${s.board_type}-${s.code}`}
+                href={`/sectors/${s.code}`}
+                className="card card-glow block p-4 transition hover:border-accent/40"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="font-medium text-ink">{s.name}</div>
+                    <div className="mt-1 font-data text-[11px] text-muted">
+                      {s.board_type === "concept" ? "概念" : "行业"} · {s.code}
+                    </div>
+                  </div>
+                  <div className={`font-data text-lg font-semibold ${changeColor(s.change_pct)}`}>
+                    {fmtPct(s.change_pct)}
                   </div>
                 </div>
-                <div className={`font-data text-lg font-semibold ${changeColor(s.change_pct)}`}>
-                  {fmtPct(s.change_pct)}
-                </div>
-              </div>
-              {s.leading_stock && (
-                <div className="mt-3 text-xs text-muted">领涨：{s.leading_stock}</div>
-              )}
-            </Link>
-          ))}
+                {s.leading_stock && (
+                  <div className="mt-3 text-xs text-muted">领涨：{s.leading_stock}</div>
+                )}
+                {s.data_source === "names" && (
+                  <div className="mt-2 text-[10px] text-muted">行情待更新 · 可先查看消息与预测</div>
+                )}
+              </Link>
+            ))}
+          </div>
         </div>
       )}
 
